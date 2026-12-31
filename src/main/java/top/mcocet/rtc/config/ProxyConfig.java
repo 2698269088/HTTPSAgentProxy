@@ -2,13 +2,17 @@ package top.mcocet.rtc.config;
 
 import java.io.IOException;
 import java.io.Reader;
+import java.net.IDN;
+import java.net.InetAddress;
 import java.net.URI;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
@@ -27,6 +31,7 @@ public class ProxyConfig {
    private boolean camouflageEnabled = false;
    private Path camouflageWebRoot = Paths.get("web");
    private String camouflageEntryPath = "/secure-entry";
+   private Set<String> camouflageEntryHosts = Set.of();
    private boolean camouflageRewriteJs = false;
    private CamouflageMode camouflageMode = CamouflageMode.ENTRY;
    private String camouflageAuthToken = "";
@@ -72,7 +77,7 @@ public class ProxyConfig {
    private boolean regenCert = false;
    private boolean exportPem = true;
    private boolean help = false;
-   private static final Set<String> CONFIG_KEYS = Set.of("listen.host", "listen.port", "listen.backlog", "target.host", "target.port", "preserve.host", "rewrite.location", "verbose", "connect.timeout.ms", "read.timeout.ms", "client.idle.timeout.ms", "header.timeout.ms", "tls.handshake.timeout.ms", "write.timeout.ms", "max.header.bytes", "max.connections", "worker.threads", "boss.threads", "backend.max.connections", "backend.max.idle", "backend.idle.timeout.ms", "backend.acquire.timeout.ms", "backend.max.pending.acquires", "shutdown.timeout.ms", "max.interim.responses", "tls.protocols", "tls.close.notify.timeout.ms", "http.max.chunk.bytes", "write.buffer.high.water.mark", "write.buffer.low.water.mark", "keystore.path", "keystore.password", "key.password", "keystore.type", "cert.alias", "cert.path", "key.path", "cert.cn", "cert.san", "cert.days", "cert.key.size", "cert.regen", "cert.export.pem", "camouflage.enabled", "camouflage.web.root", "camouflage.entry.path", "camouflage.rewrite.js", "camouflage.mode", "camouflage.auth.token", "camouflage.auth.session.hours", "camouflage.static.mode", "camouflage.static.target.host", "camouflage.static.target.port");
+   private static final Set<String> CONFIG_KEYS = Set.of("listen.host", "listen.port", "listen.backlog", "target.host", "target.port", "preserve.host", "rewrite.location", "verbose", "connect.timeout.ms", "read.timeout.ms", "client.idle.timeout.ms", "header.timeout.ms", "tls.handshake.timeout.ms", "write.timeout.ms", "max.header.bytes", "max.connections", "worker.threads", "boss.threads", "backend.max.connections", "backend.max.idle", "backend.idle.timeout.ms", "backend.acquire.timeout.ms", "backend.max.pending.acquires", "shutdown.timeout.ms", "max.interim.responses", "tls.protocols", "tls.close.notify.timeout.ms", "http.max.chunk.bytes", "write.buffer.high.water.mark", "write.buffer.low.water.mark", "keystore.path", "keystore.password", "key.password", "keystore.type", "cert.alias", "cert.path", "key.path", "cert.cn", "cert.san", "cert.days", "cert.key.size", "cert.regen", "cert.export.pem", "camouflage.enabled", "camouflage.web.root", "camouflage.entry.path", "camouflage.entry.hosts", "camouflage.rewrite.js", "camouflage.mode", "camouflage.auth.token", "camouflage.auth.session.hours", "camouflage.static.mode", "camouflage.static.target.host", "camouflage.static.target.port");
 
    public static ProxyConfig load(Path configFile) throws IOException {
       Path absolute = configFile.toAbsolutePath().normalize();
@@ -116,6 +121,7 @@ public class ProxyConfig {
          cfg.verbose = configBoolean(properties, "verbose", cfg.verbose);
          cfg.camouflageEnabled = configBoolean(properties, "camouflage.enabled", cfg.camouflageEnabled);
          cfg.camouflageEntryPath = configString(properties, "camouflage.entry.path", cfg.camouflageEntryPath);
+         cfg.camouflageEntryHosts = parseCamouflageEntryHosts(configString(properties, "camouflage.entry.hosts", ""));
          cfg.camouflageRewriteJs = configBoolean(properties, "camouflage.rewrite.js", cfg.camouflageRewriteJs);
          cfg.camouflageMode = parseCamouflageMode(configString(properties, "camouflage.mode", cfg.camouflageMode.name()));
          cfg.camouflageAuthToken = configSecret(properties, "camouflage.auth.token", cfg.camouflageAuthToken);
@@ -213,6 +219,119 @@ public class ProxyConfig {
          case "auth" -> CamouflageMode.AUTH;
          default -> throw new IllegalArgumentException("camouflage.mode 仅支持 entry（安全入口）或 auth（令牌认证），收到: " + value);
       };
+   }
+
+   private static Set<String> parseCamouflageEntryHosts(String value) {
+      if (value == null || value.isBlank()) {
+         return Set.of();
+      }
+      Set<String> hosts = new LinkedHashSet();
+      for(String part : value.split(",", -1)) {
+         if (!part.isBlank()) {
+            String normalized = normalizeHost(part, false);
+            if (normalized == null) {
+               throw new IllegalArgumentException("camouflage.entry.hosts 仅支持不带端口的域名、IPv4 或 IPv6 地址，收到: " + part.trim());
+            }
+            hosts.add(normalized);
+         }
+      }
+      return Set.copyOf(hosts);
+   }
+
+   private static String normalizeHost(String value, boolean allowPort) {
+      if (value == null) {
+         return null;
+      }
+      String host = value.trim();
+      if (host.isEmpty() || host.length() > 1024) {
+         return null;
+      }
+      if (host.startsWith("[")) {
+         int close = host.indexOf(93);
+         if (close < 0) {
+            return null;
+         }
+         String remainder = host.substring(close + 1);
+         if (!remainder.isEmpty() && (!allowPort || !remainder.startsWith(":") || !validHostPort(remainder.substring(1)))) {
+            return null;
+         }
+         String address = host.substring(1, close);
+         return address.indexOf(58) >= 0 ? normalizeIpv6(address) : null;
+      }
+      int firstColon = host.indexOf(58);
+      if (firstColon >= 0 && firstColon == host.lastIndexOf(58)) {
+         if (!allowPort || !validHostPort(host.substring(firstColon + 1))) {
+            return null;
+         }
+         host = host.substring(0, firstColon);
+      } else if (firstColon >= 0) {
+         return normalizeIpv6(host);
+      }
+      if (host.endsWith(".") && host.indexOf(58) < 0) {
+         host = host.substring(0, host.length() - 1);
+      }
+      if (host.isEmpty()) {
+         return null;
+      }
+      if (host.chars().allMatch((ch) -> ch == 46 || ch >= 48 && ch <= 57)) {
+         return normalizeIpv4(host);
+      }
+      try {
+         String domain = IDN.toASCII(host, IDN.USE_STD3_ASCII_RULES).toLowerCase(Locale.ROOT);
+         return domain.isEmpty() || domain.length() > 253 ? null : domain;
+      } catch (IllegalArgumentException e) {
+         return null;
+      }
+   }
+
+   private static boolean validHostPort(String value) {
+      if (value.isEmpty() || value.length() > 5 || !value.chars().allMatch((ch) -> ch >= 48 && ch <= 57)) {
+         return false;
+      }
+      try {
+         int port = Integer.parseInt(value);
+         return port >= 1 && port <= 65535;
+      } catch (NumberFormatException e) {
+         return false;
+      }
+   }
+
+   private static String normalizeIpv4(String value) {
+      String[] parts = value.split("\\.", -1);
+      if (parts.length != 4) {
+         return null;
+      }
+      StringBuilder normalized = new StringBuilder();
+      for(String part : parts) {
+         if (part.isEmpty() || part.length() > 3 || !part.chars().allMatch((ch) -> ch >= 48 && ch <= 57)) {
+            return null;
+         }
+         int octet;
+         try {
+            octet = Integer.parseInt(part);
+         } catch (NumberFormatException e) {
+            return null;
+         }
+         if (octet > 255) {
+            return null;
+         }
+         if (normalized.length() > 0) {
+            normalized.append('.');
+         }
+         normalized.append(octet);
+      }
+      return normalized.toString();
+   }
+
+   private static String normalizeIpv6(String value) {
+      if (value.isBlank() || value.indexOf(37) >= 0) {
+         return null;
+      }
+      try {
+         return InetAddress.getByName(value).getHostAddress().toLowerCase(Locale.ROOT);
+      } catch (UnknownHostException e) {
+         return null;
+      }
    }
 
    private static boolean configBoolean(Properties properties, String key, boolean defaultValue) {
@@ -765,6 +884,18 @@ public class ProxyConfig {
       return this.camouflageEntryPath;
    }
 
+   public Set<String> getCamouflageEntryHosts() {
+      return this.camouflageEntryHosts;
+   }
+
+   public boolean isCamouflageHostAllowed(String hostHeader) {
+      if (this.camouflageEntryHosts.isEmpty()) {
+         return true;
+      }
+      String normalized = normalizeHost(hostHeader, true);
+      return normalized != null && this.camouflageEntryHosts.contains(normalized);
+   }
+
    public boolean isCamouflageRewriteJs() {
       return this.camouflageRewriteJs;
    }
@@ -972,13 +1103,13 @@ public class ProxyConfig {
             HTTPSAgentProxy - 配置文件驱动的 HTTPS 到 HTTP 反向代理器
 
             用法:
-              java -jar HTTPSAgentProxy-1.0.0.jar [配置文件路径]
+              java -jar HTTPSAgentProxy-1.1.jar [配置文件路径]
 
             未指定配置文件时默认读取当前目录的 config.properties；
             若文件不存在，会自动从 JAR 内置的默认模板生成 config.properties。
             命令行不再接受端口、后端、证书等业务参数；请修改配置文件。
               其他配置文件示例:
-              java -jar HTTPSAgentProxy-1.0.0.jar D:/config/proxy.properties
+              java -jar HTTPSAgentProxy-1.1.jar D:/config/proxy.properties
 
             配置格式:
               UTF-8 编码的 Java properties 文件，使用 key=value，支持 # 注释行。
@@ -1024,6 +1155,9 @@ public class ProxyConfig {
               camouflage.enabled=false
               camouflage.web.root=web
               camouflage.entry.path=/secure-entry
+              camouflage.entry.hosts=
+              可选 Host 白名单，逗号分隔域名、IPv4 或 IPv6；留空不限制，匹配时忽略端口。
+              未匹配 Host 的请求只进入静态伪装，不显示令牌入口，也不转发到主后端。
               camouflage.rewrite.js=false
               JS 重写默认关闭；启用后仅重写后端 JS 中的后端绝对地址，支持 gzip/deflate。
               camouflage.mode=entry

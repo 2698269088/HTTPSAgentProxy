@@ -23,7 +23,7 @@ public class Main {
       if (args.length != 1 || !"-h".equals(args[0]) && !"--help".equals(args[0])) {
          if (args.length > 1) {
             System.err.println("用法错误: 最多只能指定一个配置文件路径。");
-            System.err.println("用法: java -jar HTTPSAgentProxy-1.0.0.jar [配置文件路径]");
+            System.err.println("用法: java -jar HTTPSAgentProxy-1.1.jar [配置文件路径]");
             System.err.println("未指定时默认读取当前目录的 config.properties（不存在则从内置模板生成）。");
             System.exit(2);
          } else if (args.length == 1 && args[0].startsWith("-")) {

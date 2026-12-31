@@ -89,12 +89,14 @@ final class WebCamouflageHandler extends ChannelInboundHandlerAdapter {
             return;
          }
          this.staticProxyContent = false;
-         boolean authenticated = this.config.isCamouflageAuthMode() && this.sessions != null && this.sessions.isAuthenticated(request);
+         boolean hostAllowed = this.isHostAllowed(request);
          boolean entryRequest = this.config.isCamouflageEntry(request.uri());
-         boolean logoutRequest = this.config.isCamouflageAuthMode() && this.isLogout(request.uri());
-         boolean authenticatedStatus = authenticated && entryRequest && !logoutRequest
+         boolean allowedEntryRequest = hostAllowed && entryRequest;
+         boolean authenticated = hostAllowed && this.config.isCamouflageAuthMode() && this.sessions != null && this.sessions.isAuthenticated(request);
+         boolean logoutRequest = hostAllowed && this.config.isCamouflageAuthMode() && this.isLogout(request.uri());
+         boolean authenticatedStatus = authenticated && allowedEntryRequest && !logoutRequest
                && (HttpMethod.GET.equals(request.method()) || HttpMethod.HEAD.equals(request.method()));
-         if ((authenticated || !this.config.isCamouflageAuthMode() && entryRequest) && !logoutRequest && !authenticatedStatus) {
+         if ((authenticated || !this.config.isCamouflageAuthMode() && allowedEntryRequest) && !logoutRequest && !authenticatedStatus) {
             this.discardContent = false;
             ctx.fireChannelRead(msg);
             return;
@@ -113,7 +115,7 @@ final class WebCamouflageHandler extends ChannelInboundHandlerAdapter {
             return;
          }
 
-         if (this.config.isCamouflageAuthMode() && entryRequest && !logoutRequest && HttpMethod.POST.equals(request.method())) {
+         if (this.config.isCamouflageAuthMode() && allowedEntryRequest && !logoutRequest && HttpMethod.POST.equals(request.method())) {
             this.startLogin(request);
             if (msg instanceof HttpContent content) {
                this.consumeLoginContent(ctx, content);
@@ -132,9 +134,9 @@ final class WebCamouflageHandler extends ChannelInboundHandlerAdapter {
 
          this.discardContent = !(msg instanceof LastHttpContent);
          try {
-            if (this.config.isCamouflageAuthMode() && entryRequest && HttpMethod.GET.equals(request.method())) {
+            if (this.config.isCamouflageAuthMode() && allowedEntryRequest && HttpMethod.GET.equals(request.method())) {
                this.sendLoginPage(ctx, request, HttpResponseStatus.OK, null);
-            } else if (this.config.isCamouflageAuthMode() && this.isLogout(request.uri())) {
+            } else if (logoutRequest) {
                this.handleLogout(ctx, request);
             } else {
                this.handleStaticRequest(ctx, request);
@@ -315,6 +317,14 @@ final class WebCamouflageHandler extends ChannelInboundHandlerAdapter {
       }
       this.sessions.revoke(request);
       this.sendRedirect(ctx, request, this.config.getCamouflageEntryPath(), this.sessions.clearCookie());
+   }
+
+   private boolean isHostAllowed(HttpRequest request) {
+      if (this.config.getCamouflageEntryHosts().isEmpty()) {
+         return true;
+      }
+      List<String> hosts = request.headers().getAll(HttpHeaderNames.HOST);
+      return hosts.size() == 1 && this.config.isCamouflageHostAllowed(hosts.get(0));
    }
 
    private boolean isLogout(String target) {

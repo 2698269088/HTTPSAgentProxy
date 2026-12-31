@@ -280,7 +280,7 @@ class HttpsReverseProxyIntegrationTest {
     }
 
     private ProxyHandle startCamouflageProxy(int targetPort, boolean rewriteJs, boolean authMode,
-            boolean staticProxy, int staticTargetPort) throws Exception {
+            boolean staticProxy, int staticTargetPort, String... extraConfig) throws Exception {
         Path configDir = tempDir.resolve("camouflage-" + (ksSeq++));
         Path web = configDir.resolve("web");
         Files.createDirectories(web.resolve("assets"));
@@ -293,6 +293,7 @@ class HttpsReverseProxyIntegrationTest {
         Files.writeString(configDir.resolve("outside-secret.txt"), "must-not-be-served", StandardCharsets.UTF_8);
 
         Path config = configDir.resolve("proxy.properties");
+        String additionalConfig = extraConfig.length == 0 ? "" : String.join("\n", extraConfig) + "\n";
         Files.writeString(config, "listen.host=127.0.0.1\n"
                 + "listen.port=0\n"
                 + "target.host=127.0.0.1\n"
@@ -305,7 +306,8 @@ class HttpsReverseProxyIntegrationTest {
                 + "camouflage.mode=" + (authMode ? "auth" : "entry") + "\n"
                 + (authMode ? "camouflage.auth.token=shared-token-123456\ncamouflage.auth.session.hours=12\n" : "")
                 + (staticProxy ? "camouflage.static.mode=proxy\ncamouflage.static.target.host=127.0.0.1\n"
-                        + "camouflage.static.target.port=" + staticTargetPort + "\n" : ""),
+                        + "camouflage.static.target.port=" + staticTargetPort + "\n" : "")
+                + additionalConfig,
                 StandardCharsets.UTF_8);
         return startProxyConfig(ProxyConfig.load(config));
     }
@@ -884,6 +886,53 @@ class HttpsReverseProxyIntegrationTest {
     }
 
     @Test
+    void camouflageHostAllowlistControlsEntryModeBackend() throws Exception {
+        ProxyHandle h = startCamouflageProxy(backendPort, false, false, false, 8081,
+                "camouflage.entry.hosts=panel.example.com");
+        SSLContext trust = clientContextTrusting(h.config().exportedCertPemPath());
+        String entry = h.config().getCamouflageEntryPath();
+
+        RawResponse allowed = rawRoundTrip(trust, h.port(), "GET " + entry
+                + " HTTP/1.1\r\nHost: panel.example.com:" + h.port() + "\r\nConnection: close\r\n\r\n", false);
+        assertEquals(200, allowed.status());
+        assertTrue(allowed.bodyText().contains("backend-root"));
+
+        RawResponse blocked = rawRoundTrip(trust, h.port(), "GET " + entry
+                + " HTTP/1.1\r\nHost: 127.0.0.1:" + h.port() + "\r\nConnection: close\r\n\r\n", false);
+        assertEquals(404, blocked.status());
+        assertEquals("ordinary-not-found", blocked.bodyText());
+    }
+
+    @Test
+    void camouflageHostAllowlistControlsAuthEntryAndBackend() throws Exception {
+        ProxyHandle h = startCamouflageProxy(backendPort, false, true, false, 8081,
+                "camouflage.entry.hosts=panel.example.com,127.0.0.1");
+        SSLContext trust = clientContextTrusting(h.config().exportedCertPemPath());
+        String entry = h.config().getCamouflageEntryPath();
+
+        RawResponse domainLoginPage = rawRoundTrip(trust, h.port(), "GET " + entry
+                + " HTTP/1.1\r\nHost: PaNel.Example.COM.:" + h.port() + "\r\nConnection: close\r\n\r\n", false);
+        assertEquals(200, domainLoginPage.status());
+        assertTrue(domainLoginPage.bodyText().contains("name=\"token\""));
+        RawResponse ipLoginPage = rawRoundTrip(trust, h.port(), "GET " + entry
+                + " HTTP/1.1\r\nHost: 127.0.0.1:" + h.port() + "\r\nConnection: close\r\n\r\n", false);
+        assertEquals(200, ipLoginPage.status());
+        RawResponse blockedLoginPage = rawRoundTrip(trust, h.port(), "GET " + entry
+                + " HTTP/1.1\r\nHost: other.example.com\r\nConnection: close\r\n\r\n", false);
+        assertEquals(404, blockedLoginPage.status());
+        assertEquals("ordinary-not-found", blockedLoginPage.bodyText());
+
+        String cookie = sessionCookie(authLogin(h, "shared-token-123456", "panel.example.com:" + h.port()));
+        RawResponse domainApi = authRequest(h, cookie, "GET", "/echo", null, "panel.example.com:" + h.port());
+        assertEquals(200, domainApi.status());
+        RawResponse ipApi = authRequest(h, cookie, "GET", "/echo", null, "127.0.0.1:" + h.port());
+        assertEquals(200, ipApi.status());
+        RawResponse blockedApi = authRequest(h, cookie, "GET", "/echo", null, "other.example.com");
+        assertEquals(404, blockedApi.status());
+        assertEquals("ordinary-not-found", blockedApi.bodyText());
+    }
+
+    @Test
     void camouflageAuthModeKeepsConcurrentVisitorsIsolated() throws Exception {
         ProxyHandle h = startAuthProxy();
         String cookieA = sessionCookie(authLogin(h, "shared-token-123456"));
@@ -970,9 +1019,13 @@ class HttpsReverseProxyIntegrationTest {
     }
 
     private RawResponse authLogin(ProxyHandle h, String token) throws Exception {
+        return authLogin(h, token, "127.0.0.1:" + h.port());
+    }
+
+    private RawResponse authLogin(ProxyHandle h, String token, String host) throws Exception {
         byte[] form = ("token=" + URLEncoder.encode(token, StandardCharsets.UTF_8)).getBytes(StandardCharsets.UTF_8);
         String request = "POST " + h.config().getCamouflageEntryPath() + " HTTP/1.1\r\n"
-                + "Host: 127.0.0.1:" + h.port() + "\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                + "Host: " + host + "\r\nContent-Type: application/x-www-form-urlencoded\r\n"
                 + "Content-Length: " + form.length + "\r\nConnection: close\r\n\r\n";
         SSLContext trust = clientContextTrusting(h.config().exportedCertPemPath());
         return rawRoundTrip(trust, h.port(), request + new String(form, StandardCharsets.UTF_8), false);
@@ -985,8 +1038,12 @@ class HttpsReverseProxyIntegrationTest {
     }
 
     private RawResponse authRequest(ProxyHandle h, String cookie, String method, String path, byte[] body) throws Exception {
+        return authRequest(h, cookie, method, path, body, "127.0.0.1:" + h.port());
+    }
+
+    private RawResponse authRequest(ProxyHandle h, String cookie, String method, String path, byte[] body, String host) throws Exception {
         StringBuilder request = new StringBuilder(method + " " + path + " HTTP/1.1\r\n")
-                .append("Host: 127.0.0.1:").append(h.port()).append("\r\nCookie: ").append(cookie).append("\r\n");
+                .append("Host: ").append(host).append("\r\nCookie: ").append(cookie).append("\r\n");
         if (body != null) {
             request.append("Content-Length: ").append(body.length).append("\r\n");
         }

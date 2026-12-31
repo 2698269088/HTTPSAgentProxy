@@ -28,6 +28,8 @@ class ProxyConfigTest {
         assertFalse(cfg.isCamouflageAuthMode());
         assertEquals(12, cfg.getCamouflageAuthSessionHours());
         assertEquals("/secure-entry", cfg.getCamouflageEntryPath());
+        assertTrue(cfg.getCamouflageEntryHosts().isEmpty());
+        assertTrue(cfg.isCamouflageHostAllowed("any.example.com"));
         assertFalse(cfg.isHelp());
         assertEquals("PKCS12", cfg.effectiveStoreType());
     }
@@ -134,6 +136,38 @@ class ProxyConfigTest {
         assertEquals("/", cfg.mapCamouflageTarget("/random-panel-42"));
         assertEquals("/?x=1", cfg.mapCamouflageTarget("/random-panel-42?x=1"));
         assertEquals("/api/users?x=1", cfg.mapCamouflageTarget("/random-panel-42/api/users?x=1"));
+    }
+
+    @Test
+    void camouflageHostAllowlistNormalizesDomainsAndIpAddresses() throws Exception {
+        Path config = tempDir.resolve("host-allowlist.properties");
+        Files.writeString(config, "camouflage.entry.hosts=Panel.Example.com, 127.0.0.1, [::1]\n");
+        ProxyConfig cfg = ProxyConfig.load(config);
+
+        assertEquals(3, cfg.getCamouflageEntryHosts().size());
+        assertTrue(cfg.getCamouflageEntryHosts().contains("panel.example.com"));
+        assertTrue(cfg.getCamouflageEntryHosts().contains("127.0.0.1"));
+        assertTrue(cfg.isCamouflageHostAllowed("PANEL.EXAMPLE.COM."));
+        assertTrue(cfg.isCamouflageHostAllowed("panel.example.com:8443"));
+        assertTrue(cfg.isCamouflageHostAllowed("127.0.0.1:8443"));
+        assertTrue(cfg.isCamouflageHostAllowed("[::1]:8443"));
+        assertTrue(cfg.isCamouflageHostAllowed("[0:0:0:0:0:0:0:1]"));
+        assertFalse(cfg.isCamouflageHostAllowed("panel.example.com.evil.test"));
+        assertFalse(cfg.isCamouflageHostAllowed("127.0.0.2"));
+        assertFalse(cfg.isCamouflageHostAllowed("panel.example.com:not-a-port"));
+        assertFalse(cfg.isCamouflageHostAllowed(null));
+        assertTrue(ProxyConfig.helpText().contains("camouflage.entry.hosts"));
+    }
+
+    @Test
+    void rejectsInvalidCamouflageHostAllowlistEntries() throws Exception {
+        Path config = tempDir.resolve("invalid-host-allowlist.properties");
+        String[] invalidHosts = {"https://panel.example.com", "panel.example.com:8443", "*.example.com",
+                "999.1.1.1", "[::1]:8443"};
+        for (String invalidHost : invalidHosts) {
+            Files.writeString(config, "camouflage.entry.hosts=" + invalidHost + "\n");
+            assertThrows(IllegalArgumentException.class, () -> ProxyConfig.load(config), invalidHost);
+        }
     }
 
     @Test

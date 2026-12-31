@@ -32,7 +32,7 @@ mvn clean package
 构建产物：
 
 ```text
-target/HTTPSAgentProxy-1.0.0.jar
+target/HTTPSAgentProxy-1.1.jar
 ```
 
 该 JAR 已通过 Maven Shade Plugin 打包运行依赖，可以直接执行。
@@ -42,13 +42,13 @@ target/HTTPSAgentProxy-1.0.0.jar
 查看帮助：
 
 ```bash
-java -jar target/HTTPSAgentProxy-1.0.0.jar --help
+java -jar target/HTTPSAgentProxy-1.1.jar --help
 ```
 
 使用默认配置文件启动：
 
 ```bash
-java -jar target/HTTPSAgentProxy-1.0.0.jar
+java -jar target/HTTPSAgentProxy-1.1.jar
 ```
 
 默认读取当前目录的 `config.properties`。文件不存在时，程序会从内置模板生成。
@@ -56,13 +56,13 @@ java -jar target/HTTPSAgentProxy-1.0.0.jar
 也可以指定配置文件路径：
 
 ```bash
-java -jar target/HTTPSAgentProxy-1.0.0.jar /path/to/proxy.properties
+java -jar target/HTTPSAgentProxy-1.1.jar /path/to/proxy.properties
 ```
 
 Windows 示例：
 
 ```powershell
-java -jar .\target\HTTPSAgentProxy-1.0.0.jar D:\config\proxy.properties
+java -jar .\target\HTTPSAgentProxy-1.1.jar D:\config\proxy.properties
 ```
 
 ## 最小配置
@@ -114,6 +114,21 @@ camouflage.auth.session.hours=12
 - 不同浏览器通常拥有不同会话；同一浏览器的普通窗口通常共享 Cookie。
 - 会话只保存在内存中，代理重启后需要重新登录。
 - 不要把真实令牌提交到版本库。
+
+### Host 白名单
+
+入口模式和令牌认证模式都可以只向指定 `Host` 开放：
+
+```properties
+camouflage.entry.hosts=panel.example.com,127.0.0.1,[::1]
+```
+
+- 多个值使用英文逗号分隔，支持精确域名、IPv4 和 IPv6，不支持通配符。
+- 配置值不能带端口；匹配客户端 `Host` 时忽略端口、域名大小写和末尾根点。
+- 未匹配、缺失或重复的 `Host` 不会显示令牌入口，也不会进入主后端，只会走静态伪装。
+- 留空表示不限制 `Host`，保持原有行为。
+- 这里只检查 HTTP `Host`，不检查 TLS SNI，也尚未按域名选择不同后端。
+- `Host` 可以由客户端伪造，此功能用于入口隐藏和路由隔离，不能替代令牌及后端自身认证。
 
 ## 独立静态上游
 
